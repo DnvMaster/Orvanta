@@ -6,16 +6,19 @@ namespace App\Http\Controllers;
 
 use App\Models\Task;
 use App\Models\User;
+use App\Services\TaskActivityService;
 use App\Services\TaskVisibilityService;
+use App\Services\TaskWorkflowService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
 
 class TaskController extends Controller
 {
-    public function __construct(private readonly TaskVisibilityService $visibility)
+    public function __construct(private readonly TaskVisibilityService $visibility, private readonly TaskWorkflowService $workflow, private readonly TaskActivityService $activity)
     {
         //
     }
@@ -31,6 +34,44 @@ class TaskController extends Controller
         $tasks = $this->visibility->queryForList($user, $activeFilter)->with(['creator', 'assignee'])->latest()->paginate(25)->withQueryString();
 
         return view('orvanta.tasks.index', compact('tasks', 'activeFilter'));
+    }
+
+    public function trash(Request $request): View
+    {
+        Gate::authorize('viewDeleted', Task::class);
+        $tasks = $this->visibility->queryForDeleted($request->user(), 'tasks.view_deleted')->with(['creator', 'assignee'])->latest('deleted_at')->paginate(25);
+
+        return view('orvanta.tasks.trash', compact('tasks'));
+    }
+
+    public function destroy(Request $request, Task $task): RedirectResponse
+    {
+        Gate::authorize('delete', $task);
+        DB::transaction(function () use ($request, $task): void {
+            $task->delete();
+            $this->activity->record($task, $request->user(), 'deleted',
+                ['status' => $task->status],
+                ['deleted_at' => $task->deleted_at?->toISOString()]
+            );
+        });
+
+        return redirect()->route('tasks.index')->with('success', __('Задача перемещена в корзину.'));
+    }
+
+    public function restore(Request $request, int $task): RedirectResponse
+    {
+        $deletedTask = Task::onlyTrashed()->findOrFail($task);
+        Gate::authorize('restore', $deletedTask);
+        DB::transaction(function () use ($request, $deletedTask): void {
+            $deletedAt = $deletedTask->deleted_at?->toISOString();
+            $deletedTask->restore();
+            $this->activity->record($deletedTask, $request->user(), 'restored',
+                ['deleted_at' => $deletedAt],
+                ['deleted_at' => null]
+            );
+        });
+
+        return redirect()->route('tasks.trash')->with('success', __('Задача успешно восстановлена.'));
     }
 
     public function create(Request $request): View
@@ -89,6 +130,35 @@ class TaskController extends Controller
         $task->save();
 
         return redirect()->route('tasks.index')->with('success', __('Задача успешно обновлена.'));
+    }
+
+    public function start(Task $task): RedirectResponse
+    {
+        $this->workflow->start($task, request()->user());
+
+        return redirect()->route('tasks.index')->with('success', __('Работа над задачей начата.'));
+    }
+
+    public function submitForReview(Task $task): RedirectResponse
+    {
+        $this->workflow->submitForReview($task, request()->user());
+
+        return redirect()->route('tasks.index')->with('success', __('Задача отправлена на проверку.'));
+    }
+
+    public function approve(Task $task): RedirectResponse
+    {
+        $this->workflow->approve($task, request()->user());
+
+        return redirect()->route('tasks.index')->with('success', __('Задача успешно принята.'));
+    }
+
+    public function requestChanges(Request $request, Task $task): RedirectResponse
+    {
+        $validated = $request->validate(['reason' => ['required', 'string', 'max:2000']]);
+        $this->workflow->requestChanges($task, $request->user(), $validated['reason']);
+
+        return redirect()->route('tasks.index')->with('success', __('Задача возвращена на доработку.'));
     }
 
     private function taskRules(): array

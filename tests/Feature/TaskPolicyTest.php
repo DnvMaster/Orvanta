@@ -60,11 +60,51 @@ class TaskPolicyTest extends TestCase
         $this->assertFalse($user->can('update', $task));
     }
 
+
+    public function test_user_with_view_deleted_permission_can_view_trash(): void
+    {
+        $user = $this->createUserWithPermission('tasks.view_deleted');
+        $this->assertTrue($user->can('viewDeleted', Task::class));
+    }
+
+    public function test_user_without_view_deleted_permission_cannot_view_trash(): void
+    {
+        $user = User::factory()->create(['status' => 'active']);
+        $this->assertFalse($user->can('viewDeleted', Task::class));
+    }
+
+    public function test_user_with_all_restore_scope_can_restore_deleted_task(): void
+    {
+        $user = User::factory()->create(['status' => 'active']);
+        $this->grantPermission($user, 'tasks.restore', 'all');
+        $anotherEmployee = User::factory()->create();
+        $task = $this->createTask($anotherEmployee, $anotherEmployee);
+        $task->delete();
+        $this->assertTrue($user->can('restore', $task));
+    }
+
+    public function test_user_with_own_restore_scope_cannot_restore_another_employees_task(): void
+    {
+        $user = $this->createUserWithPermission('tasks.restore');
+
+        $anotherEmployee = User::factory()->create();
+        $task = $this->createTask($anotherEmployee, $anotherEmployee);
+        $task->delete();
+        $this->assertFalse($user->can('restore', $task));
+    }
+
+    public function test_user_without_restore_permission_cannot_restore_deleted_task(): void
+    {
+        $user = $this->createUserWithPermission('tasks.view_deleted');
+        $task = $this->createTask($user, $user);
+        $task->delete();
+        $this->assertFalse($user->can('restore', $task));
+    }
+
     private function createUserWithPermission(string $permissionSlug): User
     {
         $user = User::factory()->create(['status' => 'active']);
         $this->grantPermission($user, $permissionSlug);
-
         return $user;
     }
 
