@@ -27,9 +27,17 @@ Route::middleware(['auth', 'active', 'password.changed'])->group(function () {
     Route::prefix('tasks')->name('tasks.')->controller(TaskController::class)->group(function () {
         Route::get('/', 'index')->name('index');
         Route::get('/create', 'create')->name('create');
+        // Корзина должна находиться до динамических маршрутов.
+        Route::get('/trash', 'trash')->name('trash');
         Route::post('/', 'store')->name('store');
         Route::get('/{task}/edit', 'edit')->name('edit');
         Route::put('/{task}', 'update')->name('update');
+        Route::delete('/{task}', 'destroy')->name('destroy');
+        Route::post('/{task}/restore', 'restore')->whereNumber('task')->name('restore');
+        Route::post('/{task}/start', 'start')->name('start');
+        Route::post('/{task}/submit-for-review', 'submitForReview')->name('submit-for-review');
+        Route::post('/{task}/approve', 'approve')->name('approve');
+        Route::post('/{task}/request-changes', 'requestChanges')->name('request-changes');
     });
 
     Route::prefix('profile')->name('profile.')->group(function () {

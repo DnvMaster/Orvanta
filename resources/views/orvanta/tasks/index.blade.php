@@ -6,6 +6,9 @@
                 <h1 class="h3 mb-1">{{ __('Задачи') }}</h1>
                 <p class="text-muted mb-0">{{ __('Управление рабочими задачами') }}</p>
             </div>
+            @can('viewDeleted', \App\Models\Task::class)
+                <a href="{{ route('tasks.trash') }}" class="btn btn-outline-secondary"><i class="bi bi-trash me-1"></i>{{ __('Корзина') }}</a>
+            @endcan
             @can('create', \App\Models\Task::class)
                 <a href="{{ route('tasks.create') }}" class="btn btn-primary"><i class="bi bi-plus-lg me-1"></i>{{ __('Создать задачу') }}</a>
             @endcan

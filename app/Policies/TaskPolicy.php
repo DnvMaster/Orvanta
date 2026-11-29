@@ -25,6 +25,13 @@ class TaskPolicy
         return $this->visibility->canView($user, $task);
     }
 
+    public function viewDeleted(User $user): bool
+    {
+        $scope = $user->getPermissionScope('tasks.view_deleted');
+
+        return $user->isActive() && $user->hasPermissionTo('tasks.view_deleted') && in_array($scope, ['own', 'department', 'all'], true);
+    }
+
     public function create(User $user): bool
     {
         return $user->isActive() && $user->hasPermissionTo('tasks.create');
@@ -42,7 +49,7 @@ class TaskPolicy
 
     public function restore(User $user, Task $task): bool
     {
-        return false;
+        return $user->isActive() && $user->hasPermissionTo('tasks.restore') && $task->trashed() && $this->visibility->canAccessDeleted($user, $task, 'tasks.restore');
     }
 
     public function forceDelete(User $user, Task $task): bool
