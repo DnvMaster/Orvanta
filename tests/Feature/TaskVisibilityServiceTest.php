@@ -105,6 +105,22 @@ class TaskVisibilityServiceTest extends TestCase
         $this->assertFalse($this->visibility->canView($employee, $unrelatedTask));
     }
 
+    public function test_active_participant_can_view_task_outside_department_scope(): void
+    {
+        $employee = $this->createUserWithPermission('department');
+        $anotherEmployee = User::factory()->create(['status' => 'active']);
+        $participatingTask = $this->createTask($anotherEmployee, $anotherEmployee);
+        $unrelatedTask = $this->createTask($anotherEmployee, $anotherEmployee);
+        TaskParticipant::query()->create([
+            'task_id' => $participatingTask->id,
+            'user_id' => $employee->id,
+            'added_by' => $anotherEmployee->id,
+            'added_at' => now(),
+        ]);
+        $this->assertTrue($this->visibility->canView($employee, $participatingTask));
+        $this->assertFalse($this->visibility->canView($employee, $unrelatedTask));
+    }
+
     public function test_removed_participant_cannot_view_task_through_membership(): void
     {
         $employee = $this->createUserWithPermission('own');

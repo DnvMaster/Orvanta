@@ -7,7 +7,7 @@ namespace Tests\Feature;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\Task;
-use App\Models\TaskActivity;
+use App\Models\TaskParticipant;
 use App\Models\User;
 use App\Services\TaskWorkflowService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -106,6 +106,51 @@ class TaskWorkflowTest extends TestCase
         );
     }
 
+    public function test_participant_cannot_approve_task_based_on_membership_alone(): void
+    {
+        $creator = $this->createUserWithPermissions('tasks.review');
+        $assignee = $this->createUserWithPermissions('tasks.update');
+        $participant = $this->createUserWithPermissions('tasks.review', 'tasks.view');
+        $task = $this->createTask($creator, $assignee, 'review');
+        TaskParticipant::query()->create([
+            'task_id' => $task->id,
+            'user_id' => $participant->id,
+            'added_by' => $creator->id,
+            'added_at' => now(),
+        ]);
+        $this->assertHttpExceptionStatus(
+            fn () => app(TaskWorkflowService::class)->approve($task, $participant),
+            403
+        );
+        $this->assertDatabaseHas('tasks', [
+            'id' => $task->id,
+            'status' => 'review',
+            'reviewed_by' => null,
+            'completed_at' => null,
+        ]);
+        $this->assertSame(0, $task->activities()->count());
+    }
+
+    public function test_participant_cannot_request_changes_based_on_membership_alone(): void
+    {
+        $creator = $this->createUserWithPermissions('tasks.review');
+        $assignee = $this->createUserWithPermissions('tasks.update');
+        $participant = $this->createUserWithPermissions('tasks.review', 'tasks.view');
+        $task = $this->createTask($creator, $assignee, 'review');
+        TaskParticipant::query()->create([
+            'task_id' => $task->id,
+            'user_id' => $participant->id,
+            'added_by' => $creator->id,
+            'added_at' => now(),
+        ]);
+        $this->assertHttpExceptionStatus(
+            fn () => app(TaskWorkflowService::class)->requestChanges(
+                $task, $participant, 'Необходимо исправить результат.'), 403
+        );
+        $this->assertDatabaseHas('tasks', ['id' => $task->id, 'status' => 'review']);
+        $this->assertSame(0, $task->activities()->count());
+    }
+
     public function test_task_cannot_be_started_twice(): void
     {
         $creator = $this->createUserWithPermissions();
@@ -128,44 +173,22 @@ class TaskWorkflowTest extends TestCase
         );
     }
 
-
     public function test_task_can_complete_full_workflow_through_http_routes(): void
     {
         $creator = $this->createUserWithPermissions('tasks.review');
         $assignee = $this->createUserWithPermissions('tasks.update');
-
         $task = $this->createTask($creator, $assignee);
-
-        $this->actingAs($assignee)
-            ->post(route('tasks.start', $task))
-            ->assertRedirect(route('tasks.index'));
-
-        $this->assertDatabaseHas('tasks', [
-            'id' => $task->id,
-            'status' => 'in_progress',
-        ]);
-
-        $this->actingAs($assignee)
-            ->post(route('tasks.submit-for-review', $task))
-            ->assertRedirect(route('tasks.index'));
-
-        $this->assertDatabaseHas('tasks', [
-            'id' => $task->id,
-            'status' => 'review',
-        ]);
-
-        $this->actingAs($creator)
-            ->post(route('tasks.approve', $task))
-            ->assertRedirect(route('tasks.index'));
-
+        $this->actingAs($assignee)->post(route('tasks.start', $task))->assertRedirect(route('tasks.index'));
+        $this->assertDatabaseHas('tasks', ['id' => $task->id, 'status' => 'in_progress']);
+        $this->actingAs($assignee)->post(route('tasks.submit-for-review', $task))->assertRedirect(route('tasks.index'));
+        $this->assertDatabaseHas('tasks', ['id' => $task->id, 'status' => 'review']);
+        $this->actingAs($creator)->post(route('tasks.approve', $task))->assertRedirect(route('tasks.index'));
         $this->assertDatabaseHas('tasks', [
             'id' => $task->id,
             'status' => 'completed',
             'reviewed_by' => $creator->id,
         ]);
-
         $this->assertNotNull($task->fresh()->completed_at);
-
         $this->assertSame(3, $task->activities()->count());
     }
 
@@ -189,8 +212,8 @@ class TaskWorkflowTest extends TestCase
         $assignee = $this->createUserWithPermissions('tasks.update');
         $task = $this->createTask($creator, $assignee, 'review');
         $this->actingAs($creator)->post(route('tasks.request-changes', $task), [
-                'reason' => 'Необходимо исправить результат.',
-            ])->assertRedirect(route('tasks.index'));
+            'reason' => 'Необходимо исправить результат.',
+        ])->assertRedirect(route('tasks.index'));
         $this->assertDatabaseHas('tasks', [
             'id' => $task->id,
             'status' => 'in_progress',
@@ -200,6 +223,23 @@ class TaskWorkflowTest extends TestCase
             'user_id' => $creator->id,
             'event_type' => 'changes_requested',
         ]);
+    }
+
+    public function test_participant_cannot_request_changes_through_http_route(): void
+    {
+        $creator = $this->createUserWithPermissions('tasks.review');
+        $assignee = $this->createUserWithPermissions('tasks.update');
+        $participant = $this->createUserWithPermissions('tasks.review', 'tasks.view');
+        $task = $this->createTask($creator, $assignee, 'review');
+        TaskParticipant::query()->create([
+            'task_id' => $task->id,
+            'user_id' => $participant->id,
+            'added_by' => $creator->id,
+            'added_at' => now(),
+        ]);
+        $this->actingAs($participant)->post(route('tasks.request-changes', $task), ['reason' => 'Необходимо исправить результат.'])->assertForbidden();
+        $this->assertDatabaseHas('tasks', ['id' => $task->id, 'status' => 'review']);
+        $this->assertSame(0, $task->activities()->count());
     }
 
     public function test_assignee_cannot_approve_task_through_http_route(): void
@@ -252,10 +292,12 @@ class TaskWorkflowTest extends TestCase
             $role->permissions()->attach($permission->id, ['scope' => 'own']);
         }
         $user->roles()->attach($role->id);
+
         return $user;
     }
 
-    private function createTask(User $creator, User $assignee, string $status = 'new'): Task {
+    private function createTask(User $creator, User $assignee, string $status = 'new'): Task
+    {
         return Task::query()->forceCreate([
             'created_by' => $creator->id,
             'assigned_to' => $assignee->id,

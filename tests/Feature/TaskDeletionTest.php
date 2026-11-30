@@ -7,6 +7,7 @@ namespace Tests\Feature;
 use App\Models\Permission;
 use App\Models\Role;
 use App\Models\Task;
+use App\Models\TaskParticipant;
 use App\Models\User;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
@@ -36,6 +37,23 @@ class TaskDeletionTest extends TestCase
         $task = $this->createTask($user, $user);
         $this->actingAs($user)->delete(route('tasks.destroy', $task))->assertForbidden();
         $this->assertDatabaseHas('tasks', ['id' => $task->id, 'deleted_at' => null]);
+    }
+
+    public function test_participant_cannot_delete_task_based_on_membership_alone(): void
+    {
+        $user = $this->createUserWithPermission('tasks.view');
+        $this->grantPermission($user, 'tasks.delete');
+        $anotherEmployee = User::factory()->create(['status' => 'active']);
+        $task = $this->createTask($anotherEmployee, $anotherEmployee);
+        TaskParticipant::query()->create([
+            'task_id' => $task->id,
+            'user_id' => $user->id,
+            'added_by' => $anotherEmployee->id,
+            'added_at' => now(),
+        ]);
+        $this->actingAs($user)->delete(route('tasks.destroy', $task))->assertForbidden();
+        $this->assertDatabaseHas('tasks', ['id' => $task->id, 'deleted_at' => null]);
+        $this->assertDatabaseMissing('task_activities', ['task_id' => $task->id, 'event_type' => 'deleted']);
     }
 
     public function test_user_with_view_deleted_permission_can_open_trash(): void
