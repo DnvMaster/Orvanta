@@ -31,6 +31,20 @@ class TaskManagementTest extends TestCase
             'assigned_to' => $user->id,
             'status' => 'new',
         ]);
+        $task = Task::query()->where('title', 'Личная задача')->firstOrFail();
+        $activity = $task->activities()->where('event_type', 'created')->sole();
+        $this->assertSame([
+            'title' => 'Личная задача',
+            'description' => 'Описание задачи',
+            'priority' => 'high',
+            'starts_at' => null,
+            'due_at' => null,
+            'assigned_to' => $user->id,
+            'assigned_department_id' => $user->department_id,
+        ],
+            $activity->new_values);
+        $this->assertSame($user->id, $activity->user_id);
+        $this->assertNull($activity->old_values);
     }
 
     public function test_user_cannot_assign_task_to_another_employee_without_assign_permission(): void
@@ -109,6 +123,7 @@ class TaskManagementTest extends TestCase
     {
         $user = $this->createUserWithPermissions('tasks.update');
         $task = $this->createTask($user, $user);
+        $originalTitle = $task->title;
         $response = $this->actingAs($user)->put(route('tasks.update', $task), [
             'title' => 'Изменённое название',
             'description' => 'Новое описание',
@@ -121,6 +136,18 @@ class TaskManagementTest extends TestCase
             'assigned_to' => $user->id,
             'created_by' => $user->id,
         ]);
+        $activity = $task->activities()->where('event_type', 'updated')->sole();
+        $this->assertSame([
+            'title' => $originalTitle,
+            'description' => null,
+            'priority' => 'normal',
+        ], $activity->old_values);
+        $this->assertSame([
+            'title' => 'Изменённое название',
+            'description' => 'Новое описание',
+            'priority' => 'high',
+        ], $activity->new_values);
+        $this->assertSame($user->id, $activity->user_id);
     }
 
     public function test_user_cannot_change_assignee_without_assign_permission(): void
@@ -156,6 +183,37 @@ class TaskManagementTest extends TestCase
             'assigned_to' => $anotherEmployee->id,
             'assigned_department_id' => $anotherEmployee->department_id,
         ]);
+        $activity = $task->activities()->where('event_type', 'assignee_changed')->sole();
+        $this->assertSame([
+            'assigned_to' => $user->id,
+        ], $activity->old_values);
+        $this->assertSame([
+            'assigned_to' => $anotherEmployee->id,
+        ], $activity->new_values);
+        $this->assertSame($user->id, $activity->user_id);
+    }
+
+    public function test_updating_task_fields_and_assignee_creates_separate_activities(): void
+    {
+        $user = $this->createUserWithPermissions('tasks.update', 'tasks.assign');
+        $anotherEmployee = User::factory()->create(['status' => 'active']);
+        $task = $this->createTask($user, $user);
+        $originalTitle = $task->title;
+        $response = $this->actingAs($user)->put(route('tasks.update', $task), [
+            'title' => 'Новое название',
+            'description' => null,
+            'priority' => 'high',
+            'assigned_to' => $anotherEmployee->id,
+        ]);
+        $response->assertRedirect(route('tasks.index'));
+        $updatedActivity = $task->activities()->where('event_type', 'updated')->sole();
+        $this->assertSame(['title' => $originalTitle, 'priority' => 'normal'], $updatedActivity->old_values);
+        $this->assertSame(['title' => 'Новое название', 'priority' => 'high'], $updatedActivity->new_values);
+        $assigneeActivity = $task->activities()->where('event_type', 'assignee_changed')->sole();
+        $this->assertSame(['assigned_to' => $user->id], $assigneeActivity->old_values);
+        $this->assertSame(['assigned_to' => $anotherEmployee->id], $assigneeActivity->new_values);
+        $this->assertSame($user->id, $updatedActivity->user_id);
+        $this->assertSame($user->id, $assigneeActivity->user_id);
     }
 
     public function test_user_without_update_permission_cannot_edit_task(): void
@@ -229,6 +287,26 @@ class TaskManagementTest extends TestCase
             'title' => 'Task management test '.uniqid(),
             'status' => $status,
             'priority' => 'normal',
+        ]);
+    }
+
+    public function test_update_does_not_create_activity_when_nothing_changed(): void
+    {
+        $user = $this->createUserWithPermissions('tasks.update');
+        $task = $this->createTask($user, $user);
+        $response = $this->actingAs($user)->put(route('tasks.update', $task), [
+            'title' => $task->title,
+            'description' => null,
+            'priority' => 'normal',
+        ]);
+        $response->assertRedirect(route('tasks.index'));
+        $this->assertDatabaseMissing('task_activities', [
+            'task_id' => $task->id,
+            'event_type' => 'updated',
+        ]);
+        $this->assertDatabaseMissing('task_activities', [
+            'task_id' => $task->id,
+            'event_type' => 'assignee_changed',
         ]);
     }
 }

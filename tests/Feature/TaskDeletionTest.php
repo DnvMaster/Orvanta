@@ -8,6 +8,7 @@ use App\Models\Permission;
 use App\Models\Role;
 use App\Models\Task;
 use App\Models\User;
+use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Tests\TestCase;
 
@@ -96,6 +97,28 @@ class TaskDeletionTest extends TestCase
         $task = $this->createTask($user, $user);
         $this->actingAs($user)->post(route('tasks.restore', $task->id))->assertNotFound();
         $this->assertDatabaseHas('tasks', ['id' => $task->id, 'deleted_at' => null]);
+    }
+
+    public function test_task_with_activity_cannot_be_physically_deleted(): void
+    {
+        $user = User::factory()->create(['status' => 'active']);
+        $task = $this->createTask($user, $user);
+        $task->activities()->create([
+            'event_type' => 'test_event',
+        ]);
+        try {
+            $task->forceDelete();
+            $this->fail('Задачу с историей активности нельзя физически удалить.');
+        } catch (QueryException) {
+            // Внешний ключ должен запретить физическое удаление задачи.
+        }
+        $this->assertDatabaseHas('tasks', [
+            'id' => $task->id,
+        ]);
+        $this->assertDatabaseHas('task_activities', [
+            'task_id' => $task->id,
+            'event_type' => 'test_event',
+        ]);
     }
 
     private function createUserWithPermission(string $permissionSlug): User

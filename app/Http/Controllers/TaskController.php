@@ -12,6 +12,7 @@ use App\Services\TaskWorkflowService;
 use Illuminate\Contracts\View\View;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Validation\Rule;
@@ -88,15 +89,28 @@ class TaskController extends Controller
         $validated = $request->validate($this->taskRules());
         $user = $request->user();
         $assignee = $this->resolveAssignee($user, (int) $validated['assigned_to']);
-        $task = new Task;
-        $task->fill($this->taskAttributes($validated));
-        $task->forceFill([
-            'created_by' => $user->id,
-            'assigned_to' => $assignee->id,
-            'assigned_department_id' => $assignee->department_id,
-            'status' => 'new',
-        ]);
-        $task->save();
+        DB::transaction(function () use ($validated, $user, $assignee): void {
+            $task = new Task;
+            $task->fill($this->taskAttributes($validated));
+            $task->forceFill([
+                'created_by' => $user->id,
+                'assigned_to' => $assignee->id,
+                'assigned_department_id' => $assignee->department_id,
+                'status' => 'new',
+            ]);
+            $task->save();
+            $this->activity->record($task, $user, 'created', null,
+                [
+                    'title' => $task->title,
+                    'description' => $task->description,
+                    'priority' => $task->priority,
+                    'starts_at' => $task->starts_at?->toISOString(),
+                    'due_at' => $task->due_at?->toISOString(),
+                    'assigned_to' => $task->assigned_to,
+                    'assigned_department_id' => $task->assigned_department_id,
+                ]
+            );
+        });
 
         return redirect()->route('tasks.index')->with('success', __('Задача успешно создана.'));
     }
@@ -116,18 +130,56 @@ class TaskController extends Controller
         unset($rules['assigned_to']);
         $rules['assigned_to'] = ['sometimes', 'required', 'integer', Rule::exists('users', 'id')->where('status', 'active')];
         $validated = $request->validate($rules);
-        $task->fill($this->taskAttributes($validated));
-        if (array_key_exists('assigned_to', $validated)) {
-            $assigneeId = (int) $validated['assigned_to'];
-            if ($assigneeId !== $task->assigned_to) {
-                $assignee = $this->resolveAssignee($request->user(), $assigneeId);
-                $task->forceFill([
-                    'assigned_to' => $assignee->id,
-                    'assigned_department_id' => $assignee->department_id,
-                ]);
+        $user = $request->user();
+        DB::transaction(function () use ($validated, $task, $user): void {
+            $task = Task::query()->lockForUpdate()->findOrFail($task->id);
+            $oldValues = [];
+            $newValues = [];
+            $attributes = $this->taskAttributes($validated);
+            foreach ($attributes as $field => $value) {
+                $oldValue = $task->getAttribute($field);
+                if ($field === 'starts_at' || $field === 'due_at') {
+                    $oldValue = $oldValue?->toISOString();
+                    $newValue = $value !== null ? Carbon::parse($value)->toISOString() : null;
+                } else {
+                    $newValue = $value;
+                }
+                if ($oldValue !== $newValue) {
+                    $oldValues[$field] = $oldValue;
+                    $newValues[$field] = $newValue;
+                }
             }
-        }
-        $task->save();
+            $task->fill($attributes);
+            if ($oldValues !== []) {
+                $task->save();
+                $this->activity->record($task, $user, 'updated', $oldValues, $newValues);
+            }
+            if (array_key_exists('assigned_to', $validated)) {
+                $assigneeId = (int) $validated['assigned_to'];
+                if ($assigneeId !== $task->assigned_to) {
+                    $assignee = $this->resolveAssignee($user, $assigneeId);
+                    $oldAssigneeValues = [
+                        'assigned_to' => $task->assigned_to,
+                        'assigned_department_id' => $task->assigned_department_id,
+                    ];
+                    $newAssigneeValues = [
+                        'assigned_to' => $assignee->id,
+                        'assigned_department_id' => $assignee->department_id,
+                    ];
+                    $task->forceFill($newAssigneeValues);
+                    $task->save();
+                    $changedOldValues = [];
+                    $changedNewValues = [];
+                    foreach ($newAssigneeValues as $field => $value) {
+                        if ($oldAssigneeValues[$field] !== $value) {
+                            $changedOldValues[$field] = $oldAssigneeValues[$field];
+                            $changedNewValues[$field] = $value;
+                        }
+                    }
+                    $this->activity->record($task, $user, 'assignee_changed', $changedOldValues, $changedNewValues);
+                }
+            }
+        });
 
         return redirect()->route('tasks.index')->with('success', __('Задача успешно обновлена.'));
     }
